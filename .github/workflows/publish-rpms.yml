@@ -1,0 +1,139 @@
+name: Publish Paseo RPMs
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: paseo-rpm-release
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-22.04
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      build: ${{ steps.release.outputs.build }}
+    steps:
+      - name: Resolve stable upstream release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(gh api repos/getpaseo/paseo/releases/latest --jq .tag_name)
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unexpected stable release tag: $tag"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if response=$(gh api --include "repos/$GITHUB_REPOSITORY/releases/tags/$tag"); then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "Release $tag already exists. Skipping RPM builds." >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$response" == HTTP/*" 404 "* || "$response" == HTTP/*" 404"$'\r\n'* ]]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Could not check whether release $tag exists."
+            exit 1
+          fi
+
+  build:
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            electron_arch: x64
+            rpm_arch: x86_64
+          - runner: ubuntu-22.04-arm
+            electron_arch: arm64
+            rpm_arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
+      ELECTRON_ARCH: ${{ matrix.electron_arch }}
+      RPM_ARCH: ${{ matrix.rpm_arch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: getpaseo/paseo
+          ref: refs/tags/${{ needs.resolve.outputs.tag }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install RPM build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm
+          if [[ "$RPM_ARCH" == aarch64 ]]; then
+            sudo apt-get install -y ruby ruby-dev
+            sudo gem install --no-document fpm --version 1.17.0
+            echo "USE_SYSTEM_FPM=true" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install dependencies
+        run: node scripts/npm-retry.mjs ci
+
+      - name: Build RPM
+        run: |
+          npm pkg set "version=${TAG#v}" --workspace=@getpaseo/desktop
+          npm run build:desktop -- --publish never --linux rpm "--$ELECTRON_ARCH"
+
+      - name: Verify RPM version and architecture
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=(packages/desktop/release/*.rpm)
+          if [[ ${#packages[@]} != 1 ]]; then
+            echo "::error::Expected one RPM, found ${#packages[@]}."
+            exit 1
+          fi
+          actual=$(rpm -qp --queryformat '%{VERSION} %{ARCH}' "${packages[0]}")
+          expected="${TAG#v} $RPM_ARCH"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "::error::Expected $expected, got $actual."
+            exit 1
+          fi
+          mkdir -p rpms
+          cp "${packages[0]}" "rpms/Paseo-${TAG#v}-$RPM_ARCH.rpm"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rpm-${{ matrix.rpm_arch }}
+          path: rpms/*.rpm
+          if-no-files-found: error
+
+  publish:
+    needs: [resolve, build]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rpm-*
+          path: rpms
+          merge-multiple: true
+
+      - name: Publish both RPMs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          x64="rpms/Paseo-${TAG#v}-x86_64.rpm"
+          arm64="rpms/Paseo-${TAG#v}-aarch64.rpm"
+          test -s "$x64"
+          test -s "$arm64"
+          gh release create "$TAG" "$x64" "$arm64" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Paseo $TAG RPMs" \
+            --notes "Community RPM builds from https://github.com/getpaseo/paseo/releases/tag/$TAG."
