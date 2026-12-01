@@ -2,7 +2,7 @@
 import json
 import sys
 
-version = sys.argv[1]
+version, rpm_release = sys.argv[1:]
 existing = set(sys.stdin.read().splitlines())
 jobs = []
 for arch, electron_arch, runner in (
@@ -10,7 +10,7 @@ for arch, electron_arch, runner in (
     ("aarch64", "arm64", "ubuntu-22.04-arm"),
 ):
     for kind, asset in (
-        ("rpm", f"Paseo-{version}-{arch}.rpm"),
+        ("rpm", f"Paseo-{version}-{rpm_release}-{arch}.rpm"),
         ("sea", f"Paseo-{version}-linux-{arch}.tar.zst"),
     ):
         if asset not in existing:
