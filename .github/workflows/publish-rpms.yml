@@ -6,6 +6,9 @@ on:
 permissions:
   contents: read
 
+env:
+  RPM_RELEASE: "2"
+
 concurrency:
   group: paseo-package-release
   cancel-in-progress: false
@@ -46,7 +49,7 @@ jobs:
             exit 1
           fi
 
-          matrix=$(python3 scripts/release-matrix.py "${tag#v}" <<<"$assets")
+          matrix=$(python3 scripts/release-matrix.py "${tag#v}" "$RPM_RELEASE" <<<"$assets")
           build=$(jq -r '.include | length > 0' <<<"$matrix")
           if [[ "$build" == false ]]; then
             echo "Release $tag already has all packages." >> "$GITHUB_STEP_SUMMARY"
@@ -108,6 +111,7 @@ jobs:
           set -euo pipefail
           node scripts/npm-retry.mjs ci
           npm pkg set "version=${TAG#v}" --workspace=@getpaseo/desktop
+          node ../scripts/configure-rpm.cjs . "$RPM_RELEASE"
           npm run build:desktop -- --publish never --linux rpm "--$ELECTRON_ARCH"
           shopt -s nullglob
           packages=(packages/desktop/release/*.rpm)
@@ -115,12 +119,14 @@ jobs:
             echo "::error::Expected one RPM, found ${#packages[@]}."
             exit 1
           fi
-          actual=$(rpm -qp --queryformat '%{VERSION} %{ARCH}' "${packages[0]}")
-          expected="${TAG#v} $ARCH"
+          actual=$(rpm -qp --queryformat '%{VERSION}-%{RELEASE} %{ARCH}' "${packages[0]}")
+          expected="${TAG#v}-$RPM_RELEASE $ARCH"
           if [[ "$actual" != "$expected" ]]; then
             echo "::error::Expected $expected, got $actual."
             exit 1
           fi
+          rpm -qp --queryformat '[%{FILENAMES} %{FILELINKTOS}\n]' "${packages[0]}" |
+            grep -Fx '/usr/bin/Paseo /opt/Paseo/Paseo'
           mkdir -p ../packages-out
           cp "${packages[0]}" "../packages-out/$ASSET"
 

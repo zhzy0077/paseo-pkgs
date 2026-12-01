@@ -2,7 +2,7 @@
 
 Community Linux builds of Paseo for x86_64 and aarch64.
 
-- RPM packages install the Paseo Electron desktop app.
+- RPM packages install the Paseo Electron desktop app and provide the `Paseo` command.
 - The Linux `.tar.zst` archives ship `paseo` as a single executable with the Node.js runtime, CLI, and daemon.
 
 Download the package for your architecture from [Releases](https://github.com/zhzy0077/paseo-pkgs/releases). For the CLI archive, extract and run:
