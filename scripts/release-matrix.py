@@ -9,10 +9,14 @@ for arch, electron_arch, runner in (
     ("x86_64", "x64", "ubuntu-22.04"),
     ("aarch64", "arm64", "ubuntu-22.04-arm"),
 ):
+    rpm = f"Paseo-{version}-{arch}.rpm"
+    legacy_rpm = f"Paseo-{version}-{rpm_release}-{arch}.rpm"
     for kind, asset in (
-        ("rpm", f"Paseo-{version}-{rpm_release}-{arch}.rpm"),
+        ("rpm", rpm),
         ("sea", f"Paseo-{version}-linux-{arch}.tar.zst"),
     ):
+        if kind == "rpm" and legacy_rpm in existing:
+            continue
         if asset not in existing:
             jobs.append({
                 "kind": kind,
