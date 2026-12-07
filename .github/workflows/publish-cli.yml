@@ -1,13 +1,10 @@
-name: Publish Paseo packages
+name: Publish standalone Paseo CLI archives (manual)
 
 on:
   workflow_dispatch:
 
 permissions:
   contents: read
-
-env:
-  RPM_RELEASE: "2"
 
 concurrency:
   group: paseo-package-release
@@ -26,7 +23,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Resolve stable upstream release and missing packages
+      - name: Resolve stable upstream release and missing CLI archives
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -49,10 +46,10 @@ jobs:
             exit 1
           fi
 
-          matrix=$(python3 scripts/release-matrix.py "${tag#v}" "$RPM_RELEASE" <<<"$assets")
+          matrix=$(python3 scripts/cli-matrix.py "${tag#v}" <<<"$assets")
           build=$(jq -r '.include | length > 0' <<<"$matrix")
           if [[ "$build" == false ]]; then
-            echo "Release $tag already has all packages." >> "$GITHUB_STEP_SUMMARY"
+            echo "Release $tag already has both CLI archives." >> "$GITHUB_STEP_SUMMARY"
           fi
           {
             echo "tag=$tag"
@@ -71,85 +68,29 @@ jobs:
     env:
       TAG: ${{ needs.resolve.outputs.tag }}
       ARCH: ${{ matrix.arch }}
-      ELECTRON_ARCH: ${{ matrix.electron_arch }}
       ASSET: ${{ matrix.asset }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      - uses: actions/checkout@v4
-        if: matrix.kind == 'rpm'
-        with:
-          repository: getpaseo/paseo
-          ref: refs/tags/${{ needs.resolve.outputs.tag }}
-          path: upstream
-          persist-credentials: false
-
-      - uses: actions/setup-node@v4
-        if: matrix.kind == 'rpm'
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: upstream/package-lock.json
-
-      - name: Install RPM build tools
-        if: matrix.kind == 'rpm'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y rpm
-          if [[ "$ARCH" == aarch64 ]]; then
-            sudo apt-get install -y ruby ruby-dev
-            sudo gem install --no-document fpm --version 1.17.0
-            echo "USE_SYSTEM_FPM=true" >> "$GITHUB_ENV"
-          fi
-
-      - name: Build and verify RPM
-        if: matrix.kind == 'rpm'
-        working-directory: upstream
-        run: |
-          set -euo pipefail
-          node scripts/npm-retry.mjs ci
-          npm pkg set "version=${TAG#v}" --workspace=@getpaseo/desktop
-          node ../scripts/configure-rpm.cjs . "$RPM_RELEASE"
-          npm run build:desktop -- --publish never --linux rpm "--$ELECTRON_ARCH"
-          shopt -s nullglob
-          packages=(packages/desktop/release/*.rpm)
-          if [[ ${#packages[@]} != 1 ]]; then
-            echo "::error::Expected one RPM, found ${#packages[@]}."
-            exit 1
-          fi
-          actual=$(rpm -qp --queryformat '%{VERSION}-%{RELEASE} %{ARCH}' "${packages[0]}")
-          expected="${TAG#v}-$RPM_RELEASE $ARCH"
-          if [[ "$actual" != "$expected" ]]; then
-            echo "::error::Expected $expected, got $actual."
-            exit 1
-          fi
-          rpm -qp --queryformat '[%{FILENAMES} %{FILELINKTOS}\n]' "${packages[0]}" |
-            grep -Fx '/usr/bin/Paseo /opt/Paseo/Paseo'
-          mkdir -p ../packages-out
-          cp "${packages[0]}" "../packages-out/$ASSET"
-
       - name: Install SEA build tools
-        if: matrix.kind == 'sea'
         run: |
           sudo apt-get update
           sudo apt-get install -y binutils libatomic1 zstd
 
       - uses: actions/setup-node@v4
-        if: matrix.kind == 'sea'
         with:
           node-version: "26.13.1"
 
       - name: Build and smoke-test SEA archive
-        if: matrix.kind == 'sea'
         run: |
           bash scripts/build-sea.sh "${TAG#v}" "$ARCH" packages-out
           bash scripts/test-sea.sh "packages-out/$ASSET" "${TAG#v}" "$ARCH"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: package-${{ matrix.asset }}
+          name: cli-${{ matrix.asset }}
           path: packages-out/${{ matrix.asset }}
           compression-level: 0
           if-no-files-found: error
@@ -162,11 +103,11 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: package-*
+          pattern: cli-*.tar.zst
           path: packages-out
           merge-multiple: true
 
-      - name: Publish release packages
+      - name: Publish missing CLI archives
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.resolve.outputs.tag }}
@@ -177,6 +118,10 @@ jobs:
           mapfile -t names < <(jq -r '.include[].asset' <<<"$MATRIX")
           files=()
           for name in "${names[@]}"; do
+            case "$name" in
+              "Paseo-${TAG#v}-linux-x86_64.tar.zst"|"Paseo-${TAG#v}-linux-aarch64.tar.zst") ;;
+              *) echo "::error::Unexpected CLI archive name"; exit 1 ;;
+            esac
             file="packages-out/$name"
             test -s "$file"
             files+=("$file")
@@ -196,6 +141,6 @@ jobs:
             gh release create "$TAG" "${files[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title "Paseo $TAG packages" \
-              --notes "Community Linux packages from https://github.com/getpaseo/paseo/releases/tag/$TAG."
+              --title "Paseo $TAG CLI archives" \
+              --notes "Standalone Linux CLI and daemon archives for https://github.com/getpaseo/paseo/releases/tag/$TAG."
           fi

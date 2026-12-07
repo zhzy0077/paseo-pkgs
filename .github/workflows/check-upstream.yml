@@ -1,0 +1,42 @@
+name: Check stable Paseo release
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compare upstream with the community release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          trap 'echo "Release check failed. See the step log." >> "$GITHUB_STEP_SUMMARY"' ERR
+          upstream=$(gh api repos/getpaseo/paseo/releases/latest)
+          stable_tag='select(.draft == false and .prerelease == false) | .tag_name | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))'
+          tag=$(jq -er "$stable_tag" <<< "$upstream")
+          community=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" | jq -er "$stable_tag")
+          if [[ "$tag" == "$community" ]]; then
+            status="Tags match"
+          else
+            status="Tags differ"
+          fi
+          {
+            echo "### Stable Paseo release"
+            echo "$status. Upstream: [$tag](https://github.com/getpaseo/paseo/releases/tag/$tag). Community: [$community](https://github.com/$GITHUB_REPOSITORY/releases/tag/$community)."
+            echo
+            for arch in x86_64 aarch64; do
+              name="Paseo-${tag#v}-$arch.rpm"
+              if jq -e --arg name "$name" 'any(.assets[]; .name == $name)' <<< "$upstream" >/dev/null; then
+                echo "- $arch: $name"
+              else
+                echo "- $arch: no matching upstream RPM"
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
