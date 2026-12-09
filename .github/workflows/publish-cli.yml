@@ -1,6 +1,8 @@
-name: Publish standalone Paseo CLI archives (manual)
+name: Publish standalone Paseo CLI archives
 
 on:
+  schedule:
+    - cron: '17 6 * * *'
   workflow_dispatch:
 
 permissions:
@@ -50,6 +52,9 @@ jobs:
           build=$(jq -r '.include | length > 0' <<<"$matrix")
           if [[ "$build" == false ]]; then
             echo "Release $tag already has both CLI archives." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Missing CLI archives for $tag:" >> "$GITHUB_STEP_SUMMARY"
+            jq -r '.include[].asset | "- " + .' <<<"$matrix" >> "$GITHUB_STEP_SUMMARY"
           fi
           {
             echo "tag=$tag"
